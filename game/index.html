@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Verdigris Observatory — Spot the Twin</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #101623; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center;
+         font-family: Georgia, 'Times New Roman', serif; }
+  #wrap { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; border-radius: 6px;
+           box-shadow: 0 18px 60px rgba(0,0,0,.55); cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* =====================================================================
+   The Verdigris Observatory — Spot the Twin
+   A clockwork botanical observatory keeps a twin portrait of every
+   garden it tends. The brass twin-engine has started misprinting small
+   details. Compare ORIGINAL and TWIN, ring every misprint, and keep
+   the observatory ledger honest. Eight painted scenes, nine misprints
+   apiece, three difficulties, hints, streaks and a scene map.
+   Everything is procedural canvas art: no images, no network.
+   ===================================================================== */
+const cv = document.getElementById('cv');
+const g = cv.getContext('2d');
+const W = 1280, H = 720;
+const params = new URLSearchParams(location.search);
+const SHOT = params.get('shot') || '';
+const TAU = Math.PI * 2;
+
+/* ---------- tiny deterministic RNG so both twins share one garden --- */
+function rng(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/* ---------- difference kinds: fixed anchor points in scene space ---- */
+/* Scene space is 0..100 x 0..100 inside each picture panel.           */
+const KIND = {
+  sun:      { x: 83, y: 15, r: 7.5 },
+  cloud:    { x: 20, y: 13, r: 8 },
+  birds:    { x: 56, y: 11, r: 7 },
+  star:     { x: 8,  y: 9,  r: 5.5 },
+  flag:     { x: 40, y: 10, r: 6 },
+  roof:     { x: 38, y: 25, r: 8 },
+  clock:    { x: 38, y: 38, r: 6.5 },
+  bunting:  { x: 51, y: 29, r: 6.5 },
+  door:     { x: 38, y: 63, r: 6.5 },
+  window:   { x: 59, y: 49, r: 5.5 },
+  awning:   { x: 59, y: 59, r: 6.5 },
+  fruit:    { x: 79, y: 43, r: 8 },
+  kite:     { x: 67, y: 21, r: 7 },
+  balloon:  { x: 69, y: 33, r: 6.5 },
+  hat:      { x: 21, y: 69, r: 5.5 },
+  scarf:    { x: 21, y: 76, r: 5.5 },
+  sign:     { x: 9,  y: 67, r: 6.5 },
+  lamp:     { x: 92, y: 61, r: 6.5 },
+  cat:      { x: 64, y: 84, r: 7 },
+  crate:    { x: 85, y: 86, r: 6.5 },
+  flowers:  { x: 47, y: 90, r: 7.5 },
+  mushroom: { x: 30, y: 91, r: 6 }
+};
+
+/* ---------- the eight gardens of the observatory -------------------- */
+const SCENES = [
+  { name: 'Dawn Observatory', sub: 'First light over the brass dome', kind: 'observatory',
+    pal: { skyT: '#2e4a7a', skyB: '#f7c489', far: '#5d6fa8', mid: '#49608c', ground: '#5f8f57',
+           groundD: '#47703f', wall: '#f2dfC0', wallD: '#d9bd8f', roof: '#b5533c', accent: '#e9a13b',
+           leaf: '#4e8a4a', leafD: '#356636', trunk: '#6b4630', path: '#e3cf9f' },
+    diffs: [['sun','The sun blushed coral'], ['flag','The pennant changed colour'],
+            ['clock','The tower clock tells a different hour'], ['fruit','The orchard fruit turned violet'],
+            ['hat','The keeper swapped hats'], ['lamp','One lamp went out'],
+            ['cat','The cat padded sideways'], ['flowers','The flowerbed changed colour'],
+            ['kite','The kite shrank and drifted']] },
+  { name: 'Glasshouse Noon', sub: 'Steam, orchids and polished panes', kind: 'greenhouse',
+    pal: { skyT: '#3d8fa8', skyB: '#cdeeda', far: '#5d9a8c', mid: '#47806f', ground: '#69a854',
+           groundD: '#4d8440', wall: '#e8f3e2', wallD: '#bcd8ae', roof: '#3f7d6b', accent: '#e2703a',
+           leaf: '#3f9455', leafD: '#2b6e3e', trunk: '#5f4030', path: '#e8dcb0' },
+    diffs: [['cloud','A cloud vanished'], ['roof','The glass roof tinted amber'],
+            ['window','A cottage window went dark'], ['awning','The awning stripes swapped'],
+            ['scarf','The keeper lost her scarf'], ['sign','The signpost turned around'],
+            ['crate','A crate disappeared'], ['mushroom','The toadstools changed caps'],
+            ['balloon','The balloon changed colours']] },
+  { name: 'Windmill Meadow', sub: 'Slow sails over the barley', kind: 'windmill',
+    pal: { skyT: '#4a90c4', skyB: '#d8f0f7', far: '#7aa8c4', mid: '#5d8a6b', ground: '#7cb35a',
+           groundD: '#5c8f42', wall: '#f7ecd2', wallD: '#e0c898', roof: '#8a5a3b', accent: '#d94f3d',
+           leaf: '#57954b', leafD: '#3a7034', trunk: '#6b4630', path: '#ecd9a8' },
+    diffs: [['birds','One bird flew off'], ['flag','The pennant changed colour'],
+            ['door','The mill door was repainted'], ['fruit','The orchard fruit turned violet'],
+            ['hat','The keeper swapped hats'], ['bunting','A bunting flag changed colour'],
+            ['cat','The cat padded sideways'], ['flowers','The flowerbed changed colour'],
+            ['star','A new star appeared']] },
+  { name: 'Lighthouse Dusk', sub: 'The lamp wakes before the stars', kind: 'lighthouse',
+    pal: { skyT: '#33255e', skyB: '#e88a5a', far: '#4c3f7d', mid: '#3c3468', ground: '#4a6b52',
+           groundD: '#37543f', wall: '#f4ead8', wallD: '#d8c4a4', roof: '#a83a32', accent: '#f2b13d',
+           leaf: '#3d6b46', leafD: '#2b4f33', trunk: '#54382a', path: '#cbb28a' },
+    diffs: [['sun','The sun blushed coral'], ['clock','The tower clock tells a different hour'],
+            ['window','A cottage window went dark'], ['lamp','One lamp went out'],
+            ['scarf','The keeper lost her scarf'], ['kite','The kite shrank and drifted'],
+            ['crate','A crate disappeared'], ['sign','The signpost turned around'],
+            ['balloon','The balloon changed colours']] },
+  { name: 'Night Train Halt', sub: 'The 23:40 to the pine forests', kind: 'station',
+    pal: { skyT: '#141c3d', skyB: '#3d4a7d', far: '#2c3560', mid: '#232c52', ground: '#3d5c48',
+           groundD: '#2c4636', wall: '#e6d3ae', wallD: '#c4a97e', roof: '#5d4a7a', accent: '#f2b13d',
+           leaf: '#33573c', leafD: '#24402c', trunk: '#4a3428', path: '#b8a67e' },
+    diffs: [['star','A new star appeared'], ['cloud','A cloud vanished'],
+            ['roof','The station roof tinted amber'], ['door','The station door was repainted'],
+            ['hat','The keeper swapped hats'], ['lamp','One lamp went out'],
+            ['cat','The cat padded sideways'], ['mushroom','The toadstools changed caps'],
+            ['bunting','A bunting flag changed colour']] },
+  { name: 'Market Morning', sub: 'Plums, ribbons and brass scales', kind: 'market',
+    pal: { skyT: '#5a9ec9', skyB: '#fbe3b8', far: '#8aa8b8', mid: '#6b8a72', ground: '#8aa860',
+           groundD: '#6b8a4a', wall: '#fbeed4', wallD: '#e8cc9c', roof: '#c25a3a', accent: '#3d8fa8',
+           leaf: '#5c9a4e', leafD: '#40703a', trunk: '#6b4630', path: '#f0dda6' },
+    diffs: [['birds','One bird flew off'], ['awning','The awning stripes swapped'],
+            ['window','A cottage window went dark'], ['fruit','The orchard fruit turned violet'],
+            ['scarf','The keeper lost her scarf'], ['sign','The signpost turned around'],
+            ['flowers','The flowerbed changed colour'], ['crate','A crate disappeared'],
+            ['kite','The kite shrank and drifted']] },
+  { name: 'Harbour of Paper Boats', sub: 'Every tide launches a fleet', kind: 'harbour',
+    pal: { skyT: '#3d7ab8', skyB: '#bfe3f2', far: '#6b9ab8', mid: '#4a7a94', ground: '#6ba86b',
+           groundD: '#4f8752', wall: '#f2e8d0', wallD: '#d8c096', roof: '#3a6b8a', accent: '#e2703a',
+           leaf: '#4e9455', leafD: '#356e3e', trunk: '#5f4030', path: '#e3d3a0' },
+    diffs: [['sun','The sun blushed coral'], ['flag','The pennant changed colour'],
+            ['clock','The tower clock tells a different hour'], ['balloon','The balloon changed colours'],
+            ['hat','The keeper swapped hats'], ['lamp','One lamp went out'],
+            ['cat','The cat padded sideways'], ['flowers','The flowerbed changed colour'],
+            ['door','The harbour door was repainted']] },
+  { name: 'Library in the Pines', sub: 'Autumn leaves, overdue stars', kind: 'library',
+    pal: { skyT: '#4a5a8c', skyB: '#f2b878', far: '#5d5a7d', mid: '#4a4a63', ground: '#7a8a4a',
+           groundD: '#5c6b38', wall: '#eeddbe', wallD: '#cdb088', roof: '#7a3b3b', accent: '#e9a13b',
+           leaf: '#b87a3a', leafD: '#8a5a2b', trunk: '#54382a', path: '#e0cda0' },
+    diffs: [['cloud','A cloud vanished'], ['roof','The library roof tinted amber'],
+            ['bunting','A bunting flag changed colour'], ['window','A cottage window went dark'],
+            ['scarf','The keeper lost her scarf'], ['fruit','The orchard fruit turned violet'],
+            ['mushroom','The toadstools changed caps'], ['sign','The signpost turned around'],
+            ['star','A new star appeared']] }
+];
+
+const DIFFS = {
+  relaxed: { label: 'Relaxed', time: 0,   hints: 5, mult: 1, note: 'No clock, 5 hints' },
+  classic: { label: 'Classic', time: 240, hints: 3, mult: 1, note: '4:00 on the clock, 3 hints' },
+  blitz:   { label: 'Blitz',   time: 120, hints: 2, mult: 2, note: '2:00, 2 hints, double score' }
+};
+
+/* ---------- persistent progress ------------------------------------- */
+const SAVE_KEY = 'verdigris-observatory-v1';
+let save = { unlocked: 1, stars: {}, best: {}, sound: true, mode: 'classic' };
+try {
+  const raw = localStorage.getItem(SAVE_KEY);
+  if (raw) save = Object.assign(save, JSON.parse(raw));
+} catch (e) { /* private mode: play without saving */ }
+function persist() {
+  if (SHOT) return;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {}
+}
+
+/* ---------- game state ---------------------------------------------- */
+const PANEL_L = { x: 30, y: 112, w: 596, h: 508 };
+const PANEL_R = { x: 654, y: 112, w: 596, h: 508 };
+let screen = 'title';            // title | map | play
+let sceneIdx = 0;
+let found = new Set();
+let score = 0, combo = 0, mistakes = 0, hintsLeft = 3;
+let timeLeft = 240, elapsed = 0, lastTick = 0;
+let paused = false, won = false, lost = false;
+let toast = '', toastUntil = 0;
+let hintPulse = null;            // {kind, until}
+let wrongMarks = [];             // {panel, x, y, until}
+let sparkles = [];               // {panel, x, y, born}
+let cross = { panel: 0, x: 50, y: 50, on: false };
+let buttons = [];                // rebuilt every frame {x,y,w,h,fn,id}
+let hoverId = null;
+let startStamp = 0;
+
+function scene() { return SCENES[sceneIdx]; }
+function diffList() {
+  return scene().diffs.map(([kind, label]) => ({ kind, label, ...KIND[kind] }));
+}
+function remaining() { return scene().diffs.length - found.size; }
+function fmtTime(s) {
+  s = Math.max(0, Math.ceil(s));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+function say(msg, now) { toast = msg; toastUntil = now + 2600; }
+/* =====================================================================
+   The painter. drawScene renders one garden into a panel rectangle.
+   `twin` flips exactly the misprints listed for that scene; every
+   other brushstroke is seeded identically, so the pair matches.
+   ===================================================================== */
+function drawScene(rect, sc, twin, t, seedBase) {
+  const P = sc.pal;
+  const has = k => twin && sc.diffs.some(d => d[0] === k);
+  const X = v => rect.x + v / 100 * rect.w;
+  const Y = v => rect.y + v / 100 * rect.h;
+  const S = rect.w / 100;                       // one scene unit in px
+  const R = rng(seedBase);
+
+  g.save();
+  g.beginPath(); g.roundRect(rect.x, rect.y, rect.w, rect.h, 14); g.clip();
+
+  const circ = (x, y, r, col) => { g.fillStyle = col; g.beginPath(); g.arc(X(x), Y(y), r * S, 0, TAU); g.fill(); };
+  const ell = (x, y, rx, ry, col) => { g.fillStyle = col; g.beginPath(); g.ellipse(X(x), Y(y), rx * S, ry * S, 0, 0, TAU); g.fill(); };
+  const box = (x, y, w, h, col, rad) => { g.fillStyle = col; g.beginPath(); g.roundRect(X(x), Y(y), w / 100 * rect.w, h / 100 * rect.h, (rad || 0) * S); g.fill(); };
+  const tri = (x1, y1, x2, y2, x3, y3, col) => { g.fillStyle = col; g.beginPath(); g.moveTo(X(x1), Y(y1)); g.lineTo(X(x2), Y(y2)); g.lineTo(X(x3), Y(y3)); g.closePath(); g.fill(); };
+  const line = (x1, y1, x2, y2, col, wdt) => { g.strokeStyle = col; g.lineWidth = wdt * S; g.lineCap = 'round'; g.beginPath(); g.moveTo(X(x1), Y(y1)); g.lineTo(X(x2), Y(y2)); g.stroke(); };
+  const arc = (x, y, r, a1, a2, col, wdt) => { g.strokeStyle = col; g.lineWidth = wdt * S; g.beginPath(); g.arc(X(x), Y(y), r * S, a1, a2); g.stroke(); };
+
+  /* --- sky --- */
+  const sky = g.createLinearGradient(0, rect.y, 0, Y(72));
+  sky.addColorStop(0, P.skyT); sky.addColorStop(1, P.skyB);
+  g.fillStyle = sky; g.fillRect(rect.x, rect.y, rect.w, rect.h);
+
+  /* stars / sparkles (seeded, identical in both twins) */
+  for (let i = 0; i < 46; i++) {
+    const sx = R() * 100, sy = R() * 42, tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.4 + i * 1.7));
+    g.globalAlpha = (sc.kind === 'station' || sc.kind === 'lighthouse' ? 0.9 : 0.35) * tw;
+    circ(sx, sy, 0.28 + R() * 0.3, '#fff6d8');
+  }
+  g.globalAlpha = 1;
+  if (has('star')) {                            /* misprint: an extra star */
+    const sx = KIND.star.x, sy = KIND.star.y;
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 4 + 0.4;
+      line(sx - Math.cos(a) * 2.6, sy - Math.sin(a) * 2.6, sx + Math.cos(a) * 2.6, sy + Math.sin(a) * 2.6, '#ffe98a', 0.55);
+    }
+    circ(sx, sy, 1.1, '#fff3b0');
+  }
+
+  /* --- sun / moon --- */
+  const sunCol = has('sun') ? '#e85d75' : '#ffd95e';
+  const glow = g.createRadialGradient(X(83), Y(15), 2, X(83), Y(15), 17 * S);
+  glow.addColorStop(0, has('sun') ? 'rgba(232,93,117,.55)' : 'rgba(255,217,94,.55)');
+  glow.addColorStop(1, 'rgba(255,217,94,0)');
+  g.fillStyle = glow; g.fillRect(X(62), Y(0), 38 * S, 38 * S);
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * TAU + t * 0.03;
+    line(83 + Math.cos(a) * 6.4, 15 + Math.sin(a) * 6.4, 83 + Math.cos(a) * 8.6, 15 + Math.sin(a) * 8.6, sunCol, 0.7);
+  }
+  circ(83, 15, 5.6, sunCol); circ(83, 15, 4.4, has('sun') ? '#f28ba0' : '#ffe89a');
+  circ(81.4, 14.2, 0.55, '#8a5a2b'); circ(84.6, 14.2, 0.55, '#8a5a2b');
+  arc(83, 15.4, 2.1, 0.25, Math.PI - 0.25, '#8a5a2b', 0.45);
+
+  /* --- clouds --- */
+  const cloud = (cx, cy, s, col) => {
+    ell(cx, cy, 7 * s, 2.6 * s, col); ell(cx - 4.4 * s, cy + 0.8 * s, 4.6 * s, 2 * s, col);
+    ell(cx + 4.6 * s, cy + 0.7 * s, 5 * s, 2.2 * s, col); ell(cx + 0.6 * s, cy - 1.7 * s, 4.4 * s, 2.4 * s, col);
+  };
+  if (!has('cloud')) cloud(20, 13, 1, 'rgba(255,252,244,.92)');
+  cloud(46, 8, 0.72, 'rgba(255,252,244,.75)');
+  cloud(94, 30, 0.8, 'rgba(255,252,244,.7)');
+  cloud(8, 30, 0.62, 'rgba(255,252,244,.6)');
+
+  /* --- birds --- */
+  const bird = (bx, by, s, col) => {
+    arc(bx - 1.5 * s, by, 1.6 * s, Math.PI * 1.12, Math.PI * 1.88, col, 0.42);
+    arc(bx + 1.5 * s, by, 1.6 * s, Math.PI * 1.12, Math.PI * 1.88, col, 0.42);
+  };
+  const flap = Math.sin(t * 3) * 0.35;
+  bird(52, 11 + flap, 1, '#33415e'); bird(58, 9.4 - flap, 0.8, '#33415e');
+  if (!has('birds')) bird(61.5, 13 + flap, 0.66, '#33415e');   /* misprint: bird gone */
+
+  /* --- far mountains and hills --- */
+  g.fillStyle = P.far; g.beginPath(); g.moveTo(X(0), Y(58));
+  const peaks = [[0,58],[10,40],[19,52],[29,36],[40,50],[51,38],[62,52],[73,42],[84,54],[93,44],[100,52],[100,72],[0,72]];
+  peaks.forEach(p => g.lineTo(X(p[0]), Y(p[1]))); g.closePath(); g.fill();
+  tri(26.6, 40.4, 29, 36, 31.4, 40.4, 'rgba(255,255,255,.85)');
+  tri(48.8, 42, 51, 38, 53.2, 42, 'rgba(255,255,255,.8)');
+  g.fillStyle = P.mid; g.beginPath(); g.moveTo(X(0), Y(66));
+  for (let x = 0; x <= 100; x += 5) g.lineTo(X(x), Y(60 + Math.sin(x * 0.32 + seedBase) * 3.4));
+  g.lineTo(X(100), Y(78)); g.lineTo(X(0), Y(78)); g.closePath(); g.fill();
+
+  /* distant pine silhouettes on the hills */
+  const R2 = rng(seedBase + 7);
+  for (let i = 0; i < 26; i++) {
+    const px = R2() * 100, py = 57 + R2() * 9, ph = 3.4 + R2() * 3;
+    tri(px - 1.3, py, px, py - ph, px + 1.3, py, P.mid);
+    box(px - 0.22, py, 0.44, 1.2, P.mid);
+  }
+
+  /* --- ground --- */
+  const gr = g.createLinearGradient(0, Y(68), 0, Y(100));
+  gr.addColorStop(0, P.ground); gr.addColorStop(1, P.groundD);
+  g.fillStyle = gr; g.fillRect(rect.x, Y(68), rect.w, rect.h * 0.32);
+  ell(50, 69, 58, 4.6, P.ground);
+  /* winding path */
+  g.fillStyle = P.path; g.beginPath();
+  g.moveTo(X(34), Y(100)); g.quadraticCurveTo(X(38), Y(84), X(38), Y(70));
+  g.lineTo(X(43), Y(70)); g.quadraticCurveTo(X(46), Y(86), X(52), Y(100)); g.closePath(); g.fill();
+  const R3 = rng(seedBase + 13);
+  for (let i = 0; i < 15; i++) ell(36 + R3() * 13, 72 + R3() * 26, 1.1 + R3(), 0.55, 'rgba(120,96,60,.35)');
+
+  /* pond with sparkles, bottom right */
+  ell(74, 95.5, 15, 3.6, '#7db8d9'); ell(74, 94.8, 13.4, 2.9, '#a5d3ec');
+  for (let i = 0; i < 7; i++) {
+    const px = 64 + R3() * 20;
+    line(px, 94 + R3() * 2.6, px + 2.2, 94 + R3() * 2.6, 'rgba(255,255,255,.75)', 0.4);
+  }
+  ell(68, 94.6, 1.7, 0.8, '#4e9455'); circ(68, 93.9, 0.75, '#f2a7c3');   /* lily */
+
+  /* --- side cottage (window + awning misprints live here) --- */
+  box(52.5, 47, 13, 19, P.wall, 0.4); box(52.5, 47, 13, 19, 'rgba(0,0,0,0)', 0.4);
+  tri(51.4, 47.4, 59, 40.6, 66.6, 47.4, P.roof);
+  box(57.6, 41.8, 2.6, 4.4, '#9a6a4a');                                /* chimney */
+  ell(58.9, 40.4 - (t % 2) * 0.8, 1.5, 1.1, 'rgba(255,255,255,.65)');
+  ell(59.8, 38.2 - (t % 2) * 0.8, 1.9, 1.4, 'rgba(255,255,255,.45)');
+  const winLit = !has('window');
+  box(55.6, 50.2, 6.8, 6.4, winLit ? '#ffd95e' : '#3d4a63', 0.5);
+  line(59, 50.2, 59, 56.6, P.wallD, 0.5); line(55.6, 53.4, 62.4, 53.4, P.wallD, 0.5);
+  box(55.2, 49.7, 7.6, 0.7, P.wallD, 0.3);
+  /* awning with stripes */
+  for (let i = 0; i < 6; i++) {
+    const ax = 53.4 + i * 1.95;
+    const colA = has('awning') ? '#3d8fa8' : '#d94f3d';
+    const colB = has('awning') ? '#d94f3d' : '#fff3dc';
+    tri(ax, 58.2, ax + 1.95, 58.2, ax + 1.55, 61.6, i % 2 ? colB : colA);
+    tri(ax, 58.2, ax + 0.4, 61.6, ax + 1.55, 61.6, i % 2 ? colB : colA);
+  }
+  box(56.8, 61.8, 4.4, 4.2, '#8a5a3b', 0.3);                           /* stall counter */
+  circ(57.8, 61.2, 0.85, '#e2703a'); circ(59.4, 61.2, 0.85, '#d94f3d'); circ(61, 61.2, 0.85, '#f2b13d');
+
+  /* --- the landmark --- */
+  drawLandmark(sc, twin, has, { X, Y, S, circ, ell, box, tri, line, arc }, t);
+
+  /* pennant on the landmark mast */
+  line(38, 16.5, 38, 7.5, '#5d4630', 0.55);
+  circ(38, 7.2, 0.85, '#f2b13d');
+  const flagCol = has('flag') ? '#3d8fa8' : '#d94f3d';
+  g.fillStyle = flagCol; g.beginPath();
+  g.moveTo(X(38), Y(7.8));
+  g.quadraticCurveTo(X(41.6), Y(8.4 + Math.sin(t * 4) * 0.35), X(44.6), Y(9.6));
+  g.quadraticCurveTo(X(41.6), Y(10.6), X(38), Y(11.4)); g.closePath(); g.fill();
+
+  /* bunting between landmark and cottage */
+  const buntCols = ['#d94f3d', '#f2b13d', '#3d8fa8', '#69a854', '#e2703a'];
+  g.strokeStyle = 'rgba(70,50,35,.8)'; g.lineWidth = 0.32 * S;
+  g.beginPath(); g.moveTo(X(44), Y(26));
+  g.quadraticCurveTo(X(51), Y(31.5), X(58), Y(26.4)); g.stroke();
+  for (let i = 0; i < 7; i++) {
+    const u = (i + 0.5) / 7;
+    const bx = lerp(44, 58, u), by = lerp(26, 26.4, u) + Math.sin(u * Math.PI) * 3.4;
+    let col = buntCols[i % buntCols.length];
+    if (has('bunting') && i === 3) col = '#8a5aa8';                    /* misprint */
+    tri(bx - 1.15, by, bx + 1.15, by, bx, by + 2.9, col);
+  }
+
+  /* --- orchard tree (fruit misprint) --- */
+  const tree = (tx, ty, s, fruitCol) => {
+    g.fillStyle = P.trunk; g.beginPath();
+    g.moveTo(X(tx - 1.1 * s), Y(ty)); g.quadraticCurveTo(X(tx - 0.5 * s), Y(ty - 9 * s), X(tx - 2.6 * s), Y(ty - 14 * s));
+    g.lineTo(X(tx - 1.2 * s), Y(ty - 14.6 * s)); g.quadraticCurveTo(X(tx), Y(ty - 10 * s), X(tx + 0.6 * s), Y(ty - 15 * s));
+    g.lineTo(X(tx + 1.8 * s), Y(ty - 14.4 * s)); g.quadraticCurveTo(X(tx + 0.9 * s), Y(ty - 9 * s), X(tx + 1.3 * s), Y(ty));
+    g.closePath(); g.fill();
+    const Rt = rng(seedBase + Math.round(tx));
+    for (let i = 0; i < 17; i++) {
+      const a = Rt() * TAU, d = Rt() * 6.4 * s;
+      circ(tx + Math.cos(a) * d, ty - 17 * s + Math.sin(a) * d * 0.72, (3 + Rt() * 2.2) * s,
+           i % 3 ? P.leaf : P.leafD);
+    }
+    if (fruitCol) {
+      const Rf = rng(seedBase + 99);
+      for (let i = 0; i < 11; i++) {
+        const a = Rf() * TAU, d = 1.5 + Rf() * 5.4;
+        circ(tx + Math.cos(a) * d * s, ty - 17 * s + Math.sin(a) * d * 0.7 * s, 0.95 * s, fruitCol);
+      }
+    }
+  };
+  tree(79, 66, 1.08, has('fruit') ? '#8a5aa8' : '#d94f3d');
+  tree(14.5, 68, 0.82, null);
+  tree(96, 70, 0.7, null);
+
+  /* bushes and hedge */
+  const Rb = rng(seedBase + 21);
+  for (let i = 0; i < 12; i++) {
+    const bx = 3 + Rb() * 94;
+    if (bx > 32 && bx < 47) continue;
+    ell(bx, 69.5 + Rb() * 2, 2.6 + Rb() * 2, 1.7, i % 2 ? P.leaf : P.leafD);
+  }
+
+  /* fence along the back of the garden */
+  for (let x = 2; x < 100; x += 4.2) {
+    if (x > 33 && x < 45) continue;
+    box(x, 66.4, 0.85, 4.4, '#a87c52', 0.2); tri(x, 66.4, x + 0.42, 65.5, x + 0.85, 66.4, '#a87c52');
+  }
+  line(0, 67.8, 33, 67.8, '#96703f', 0.55); line(45, 67.8, 100, 67.8, '#96703f', 0.55);
+  line(0, 69.6, 33, 69.6, '#96703f', 0.55); line(45, 69.6, 100, 69.6, '#96703f', 0.55);
+
+  /* --- kite / balloon --- */
+  if (sc.diffs.some(d => d[0] === 'kite') || sc.kind === 'windmill' || sc.kind === 'market') {
+    const kx = has('kite') ? 71.5 : 67, ky = has('kite') ? 18.5 : 21, ks = has('kite') ? 0.68 : 1;
+    g.strokeStyle = 'rgba(60,45,35,.65)'; g.lineWidth = 0.3 * S;
+    g.beginPath(); g.moveTo(X(kx), Y(ky + 4 * ks));
+    g.quadraticCurveTo(X(kx - 6), Y(ky + 14), X(24), Y(72)); g.stroke();
+    tri(kx, ky - 4.4 * ks, kx + 3.4 * ks, ky, kx, ky + 1.2 * ks, '#d94f3d');
+    tri(kx, ky - 4.4 * ks, kx - 3.4 * ks, ky, kx, ky + 1.2 * ks, '#f2b13d');
+    tri(kx - 3.4 * ks, ky, kx + 3.4 * ks, ky, kx, ky + 5 * ks, '#3d8fa8');
+    for (let i = 0; i < 3; i++) tri(kx - 1 + i, ky + 5.6 + i * 1.7, kx + 1 + i, ky + 5.6 + i * 1.7, kx + i, ky + 7 + i * 1.7, buntCols[i]);
+  }
+  if (sc.diffs.some(d => d[0] === 'balloon') || sc.kind === 'harbour') {
+    const bx = 69, by = 33 + Math.sin(t * 1.2) * 0.7;
+    const c1 = has('balloon') ? '#69a854' : '#d94f3d';
+    const c2 = has('balloon') ? '#f2b13d' : '#fff3dc';
+    ell(bx, by, 4.4, 5.2, c1); ell(bx, by, 2.2, 5.2, c2); ell(bx, by, 0.9, 5.2, c1);
+    line(bx - 2.4, by + 4.6, bx - 1.5, by + 7.6, '#6b4630', 0.35);
+    line(bx + 2.4, by + 4.6, bx + 1.5, by + 7.6, '#6b4630', 0.35);
+    box(bx - 1.9, by + 7.6, 3.8, 2.7, '#a87c52', 0.3);
+    circ(bx, by + 7.2, 1.05, '#f2c49b');                               /* tiny pilot */
+  }
+
+  /* --- signpost (arrow misprint) --- */
+  box(8.6, 62, 0.9, 13, '#7a5636', 0.2);
+  const flip = has('sign') ? -1 : 1;
+  g.fillStyle = '#a87c52'; g.beginPath();
+  g.moveTo(X(9.1 - 4.6 * flip), Y(64.6)); g.lineTo(X(9.1 + 3.4 * flip), Y(64.6));
+  g.lineTo(X(9.1 + 5.4 * flip), Y(66.4)); g.lineTo(X(9.1 + 3.4 * flip), Y(68.2));
+  g.lineTo(X(9.1 - 4.6 * flip), Y(68.2)); g.closePath(); g.fill();
+  g.fillStyle = '#5d4030'; g.font = 'bold ' + 1.9 * S + 'px Georgia, serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('GARDENS', X(9.1), Y(66.4));
+  box(5.2, 69.4, 7.8, 2.6, '#96703f', 0.3);
+  g.fillStyle = '#fff3dc'; g.font = 'bold ' + 1.55 * S + 'px Georgia, serif';
+  g.fillText('EST. 1893', X(9.1), Y(70.7));
+
+  /* --- lamp post (lamp misprint) --- */
+  const lamp = (lx, on) => {
+    box(lx - 0.4, 60, 0.8, 15, '#33415e', 0.2);
+    box(lx - 1.5, 74.4, 3, 1.1, '#33415e', 0.3);
+    if (on) {
+      const lg = g.createRadialGradient(X(lx), Y(57.5), 1, X(lx), Y(57.5), 8 * S);
+      lg.addColorStop(0, 'rgba(255,214,110,.65)'); lg.addColorStop(1, 'rgba(255,214,110,0)');
+      g.fillStyle = lg; g.fillRect(X(lx - 8), Y(49.5), 16 * S, 16 * S);
+    }
+    tri(lx - 2.1, 55.4, lx, 52.8, lx + 2.1, 55.4, '#33415e');
+    box(lx - 1.45, 55.4, 2.9, 4.1, on ? '#ffd95e' : '#5d6b85', 0.4);
+    line(lx, 55.4, lx, 59.5, '#33415e', 0.4);
+  };
+  lamp(92, !has('lamp'));
+  lamp(47.5, true);
+
+  /* --- the keeper (hat + scarf misprints) --- */
+  const kx2 = 21, ky2 = 88;
+  ell(kx2, ky2 + 0.6, 4.6, 1.1, 'rgba(0,0,0,.18)');                   /* shadow */
+  tri(kx2 - 3.4, ky2, kx2 - 1.7, ky2 - 11.5, kx2 + 0.4, ky2, '#3d6b8a');   /* coat skirt */
+  tri(kx2 + 3.4, ky2, kx2 + 1.7, ky2 - 11.5, kx2 - 0.4, ky2, '#35607c');
+  box(kx2 - 2.5, ky2 - 15.5, 5, 5.4, '#3d6b8a', 1.4);                 /* torso */
+  line(kx2 - 2.3, ky2 - 14.6, kx2 - 4.6, ky2 - 8.6, '#35607c', 1.7);   /* arms */
+  line(kx2 + 2.3, ky2 - 14.6, kx2 + 4.9, ky2 - 9.6, '#35607c', 1.7);
+  circ(kx2 - 4.8, ky2 - 8.2, 1.05, '#f2c49b'); circ(kx2 + 5.1, ky2 - 9.2, 1.05, '#f2c49b');
+  box(kx2 + 4.4, ky2 - 9.4, 3.4, 4.4, '#b5533c', 0.5);                 /* watering can */
+  line(kx2 + 7.6, ky2 - 8.6, kx2 + 9.6, ky2 - 6.4, '#b5533c', 0.8);
+  circ(kx2, ky2 - 18.6, 3.1, '#f2c49b');                               /* head */
+  circ(kx2 - 1.05, ky2 - 18.9, 0.34, '#33415e'); circ(kx2 + 1.05, ky2 - 18.9, 0.34, '#33415e');
+  arc(kx2, ky2 - 17.9, 1.15, 0.3, Math.PI - 0.3, '#a85a3a', 0.4);
+  circ(kx2 - 2, ky2 - 17.7, 0.62, 'rgba(232,120,110,.55)');
+  circ(kx2 + 2, ky2 - 17.7, 0.62, 'rgba(232,120,110,.55)');
+  if (!has('scarf')) {                                                 /* misprint: scarf gone */
+    box(kx2 - 2.6, ky2 - 16.4, 5.2, 1.9, '#d94f3d', 0.8);
+    box(kx2 + 1.2, ky2 - 14.8, 1.7, 4.6, '#c24334', 0.6);
+    line(kx2 + 1.4, ky2 - 10.4, kx2 + 2.7, ky2 - 10.4, '#f2b13d', 0.5);
+  }
+  const hatCol = has('hat') ? '#69a854' : '#f2b13d';
+  ell(kx2, ky2 - 20.9, 4.3, 1.05, hatCol);                              /* brim */
+  g.fillStyle = hatCol; g.beginPath();
+  g.arc(X(kx2), Y(ky2 - 20.9), 2.7 * S, Math.PI, 0); g.closePath(); g.fill();
+  box(kx2 - 2.7, ky2 - 21.5, 5.4, 1, has('hat') ? '#d94f3d' : '#3d8fa8', 0.4);
+  circ(kx2 + 2.5, ky2 - 22.4, 0.8, '#e2703a');                          /* hat flower */
+
+  /* --- cat (moved misprint) --- */
+  const catX = has('cat') ? 70.5 : 63.5, catY = 87.5;
+  ell(catX, catY + 0.7, 3.6, 0.85, 'rgba(0,0,0,.16)');
+  ell(catX, catY - 1.6, 3.1, 2.1, '#e8933a');                          /* body */
+  circ(catX - 2.9, catY - 3.4, 1.95, '#f0a04a');                       /* head */
+  tri(catX - 4.4, catY - 4.6, catX - 4.1, catY - 6.6, catX - 2.9, catY - 5.2, '#e8933a');
+  tri(catX - 2.2, catY - 5.3, catX - 1.6, catY - 7, catX - 0.9, catY - 5, '#e8933a');
+  circ(catX - 3.5, catY - 3.6, 0.3, '#33415e'); circ(catX - 2.3, catY - 3.6, 0.3, '#33415e');
+  circ(catX - 2.9, catY - 2.8, 0.34, '#d96a7a');
+  line(catX - 4.6, catY - 2.9, catX - 6, catY - 3.2, 'rgba(255,255,255,.8)', 0.28);
+  line(catX - 1.2, catY - 2.9, catX + 0.2, catY - 3.2, 'rgba(255,255,255,.8)', 0.28);
+  g.strokeStyle = '#e8933a'; g.lineWidth = 1.15 * S; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(X(catX + 2.9), Y(catY - 2));
+  g.quadraticCurveTo(X(catX + 5.4), Y(catY - 3.4), X(catX + 5), Y(catY - 7.4)); g.stroke();
+  line(catX + 4.4, catY - 5.6, X(catX + 5.6) / S * 0 + catX + 5.6, catY - 5.9, '#c9742b', 0.8);
+  box(catX - 2.2, catY - 0.4, 1.2, 1.2, '#e8933a', 0.4);
+  box(catX + 1.2, catY - 0.4, 1.2, 1.2, '#e8933a', 0.4);
+  circ(catX + 0.6, catY - 2.6, 0.85, '#c9742b'); circ(catX - 0.9, catY - 1.4, 0.7, '#c9742b');
+
+  /* --- crates and barrels (crate misprint) --- */
+  const crate = (cx, cy, s) => {
+    box(cx - 2.6 * s, cy - 4.6 * s, 5.2 * s, 4.6 * s, '#b98a58', 0.3);
+    line(cx - 2.6 * s, cy - 4.6 * s, cx + 2.6 * s, cy, '#96703f', 0.55);
+    line(cx + 2.6 * s, cy - 4.6 * s, cx - 2.6 * s, cy, '#96703f', 0.55);
+    box(cx - 2.6 * s, cy - 4.6 * s, 5.2 * s, 0.8 * s, '#96703f', 0.2);
+  };
+  if (!has('crate')) crate(85, 89.5, 1);
+  crate(89.6, 89.5, 0.8);
+  ell(81.2, 85.4, 2, 0.8, '#8a5a3b'); box(79.2, 85.4, 4, 4.6, '#a87c52', 0.4);
+  ell(81.2, 90, 2, 0.8, '#8a5a3b'); line(79.2, 87.6, 83.2, 87.6, '#7a5636', 0.5);
+  circ(85, 83.2, 1.5, '#e2703a'); line(85, 81.8, 85.6, 80.8, '#4e7a3a', 0.5);  /* pumpkin */
+
+  /* --- flowerbed (colour misprint) --- */
+  const bedCols = has('flowers') ? ['#8a5aa8', '#5a7ad9', '#b87ad9'] : ['#e85d75', '#f2b13d', '#fff3dc'];
+  ell(47, 92.5, 10.5, 3.2, '#5c4630'); ell(47, 91.8, 9.6, 2.7, '#6b5238');
+  const Rf2 = rng(seedBase + 31);
+  for (let i = 0; i < 26; i++) {
+    const fx = 38.5 + Rf2() * 17, fy = 89.6 + Rf2() * 3.6;
+    line(fx, fy + 1.6, fx, fy, '#3a7034', 0.35);
+    for (let p = 0; p < 5; p++) {
+      const a = p / 5 * TAU;
+      circ(fx + Math.cos(a) * 0.62, fy + Math.sin(a) * 0.62, 0.58, bedCols[i % 3]);
+    }
+    circ(fx, fy, 0.45, '#f7d154');
+  }
+
+  /* --- mushrooms (cap misprint) --- */
+  const mush = (mx, my, s) => {
+    box(mx - 0.55 * s, my - 1.7 * s, 1.1 * s, 1.7 * s, '#f2e8d0', 0.4);
+    g.fillStyle = has('mushroom') ? '#3d8fa8' : '#d94f3d';
+    g.beginPath(); g.arc(X(mx), Y(my - 1.6 * s), 1.7 * s * S, Math.PI, 0); g.closePath(); g.fill();
+    circ(mx - 0.7 * s, my - 2.5 * s, 0.34 * s, '#fff3dc');
+    circ(mx + 0.75 * s, my - 2.2 * s, 0.28 * s, '#fff3dc');
+  };
+  mush(29, 93.5, 1.15); mush(32.2, 94.3, 0.8); mush(26.4, 94.6, 0.62);
+
+  /* --- grass, scattered wildflowers, butterflies --- */
+  const Rg = rng(seedBase + 41);
+  for (let i = 0; i < 90; i++) {
+    const gx = Rg() * 100, gy = 71 + Rg() * 28;
+    line(gx, gy, gx + (Rg() - 0.5) * 1.4, gy - 1.5 - Rg(), i % 3 ? P.leafD : P.leaf, 0.34);
+  }
+  for (let i = 0; i < 22; i++) {
+    const fx = Rg() * 100, fy = 74 + Rg() * 24;
+    circ(fx, fy, 0.5, ['#fff3dc', '#f2a7c3', '#f7d154'][i % 3]);
+  }
+  for (let i = 0; i < 3; i++) {
+    const bx = 30 + i * 22 + Math.sin(t * 0.9 + i * 2.2) * 3;
+    const by = 52 + Math.cos(t * 1.3 + i) * 2.4;
+    const flapW = 0.8 + Math.abs(Math.sin(t * 9 + i)) * 0.9;
+    ell(bx - flapW, by, flapW, 0.75, ['#e85d75', '#8a5aa8', '#f2b13d'][i]);
+    ell(bx + flapW, by, flapW, 0.75, ['#e85d75', '#8a5aa8', '#f2b13d'][i]);
+    ell(bx, by, 0.32, 0.95, '#33415e');
+  }
+
+  /* soft vignette to seat the picture */
+  const vg = g.createRadialGradient(X(50), Y(50), 30 * S, X(50), Y(50), 74 * S);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(20,16,40,.22)');
+  g.fillStyle = vg; g.fillRect(rect.x, rect.y, rect.w, rect.h);
+  g.restore();
+
+  /* frame */
+  g.strokeStyle = 'rgba(247,220,160,.9)'; g.lineWidth = 3;
+  g.beginPath(); g.roundRect(rect.x, rect.y, rect.w, rect.h, 14); g.stroke();
+  g.strokeStyle = 'rgba(40,30,20,.55)'; g.lineWidth = 1.4;
+  g.beginPath(); g.roundRect(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 11); g.stroke();
+}
+
+/* The landmark building: one silhouette per garden, sharing the same
+   anchors (mast 38, roof ~25, clock 38/38, door 38/63) so every
+   misprint lands in the same place in every scene. */
+function drawLandmark(sc, twin, has, d, t) {
+  const { X, Y, S, circ, ell, box, tri, line, arc } = d;
+  const P = sc.pal;
+  const roofCol = has('roof') ? '#d98a3a' : P.roof;
+  const doorCol = has('door') ? '#3d8fa8' : '#8a4a3a';
+
+  ell(38, 71.5, 15, 1.7, 'rgba(0,0,0,.16)');                           /* ground shadow */
+  box(27, 34, 22, 37, P.wall, 0.6);                                    /* main walls */
+  box(27, 34, 3.2, 37, P.wallD, 0.4); box(45.8, 34, 3.2, 37, P.wallD, 0.4);
+  for (let i = 0; i < 6; i++) line(28, 40 + i * 5.4, 48, 40 + i * 5.4, 'rgba(150,115,75,.28)', 0.4);
+  /* ivy climbing the wall */
+  const Ri = rng(777);
+  for (let i = 0; i < 22; i++) {
+    circ(28 + Ri() * 4.6, 40 + Ri() * 29, 0.9 + Ri() * 0.9, i % 2 ? P.leaf : P.leafD);
+    circ(43.6 + Ri() * 4.6, 42 + Ri() * 27, 0.9 + Ri() * 0.9, i % 2 ? P.leafD : P.leaf);
+  }
+
+  if (sc.kind === 'observatory') {
+    g.fillStyle = roofCol; g.beginPath();
+    g.arc(X(38), Y(34), 12.4 * S, Math.PI, 0); g.closePath(); g.fill();
+    arc(38, 34, 12.4, Math.PI, 0, 'rgba(90,50,30,.5)', 0.7);
+    arc(38, 34, 8.6, Math.PI, 0, 'rgba(255,255,255,.35)', 0.55);
+    arc(38, 34, 4.8, Math.PI, 0, 'rgba(255,255,255,.3)', 0.55);
+    box(42.5, 17.5, 3.4, 8.5, '#5d4630', 0.6);                         /* dome slit */
+    line(44.2, 20, 51.5, 12.5, '#c9a24a', 2.1);                        /* telescope */
+    line(44.2, 20, 51.5, 12.5, '#8a6a2b', 0.8);
+    circ(51.8, 12.2, 1.5, '#e8c96a');
+    for (let i = 0; i < 5; i++) circ(29.5 + i * 4.2, 31.5, 1.05, '#ffd95e');
+  } else if (sc.kind === 'greenhouse') {
+    g.fillStyle = 'rgba(190,235,225,.78)'; g.beginPath();
+    g.arc(X(38), Y(34), 12.4 * S, Math.PI, 0); g.closePath(); g.fill();
+    for (let i = -3; i <= 3; i++) {
+      g.strokeStyle = roofCol; g.lineWidth = 0.62 * S;
+      g.beginPath(); g.moveTo(X(38 + i * 3.6), Y(34));
+      g.quadraticCurveTo(X(38 + i * 3.2), Y(23), X(38), Y(21.6)); g.stroke();
+    }
+    arc(38, 34, 12.4, Math.PI, 0, roofCol, 0.9);
+    arc(38, 34, 8.8, Math.PI, 0, roofCol, 0.55);
+    circ(33, 30.5, 2.6, P.leaf); circ(43, 30.5, 2.6, P.leafD);        /* palms inside */
+    circ(38, 28.6, 2.2, '#e85d75');
+    box(26.4, 33.2, 23.2, 1.6, roofCol, 0.4);
+  } else if (sc.kind === 'windmill') {
+    tri(25.6, 34.4, 38, 20.5, 50.4, 34.4, roofCol);
+    for (let i = 0; i < 4; i++) line(30 + i * 5.4, 31.6 - i * 0, 33 + i * 3.4, 25.4, 'rgba(90,50,30,.4)', 0.5);
+    const hubX = 38, hubY = 27.5, rot = t * 0.22;
+    for (let i = 0; i < 4; i++) {
+      const a = rot + i * Math.PI / 2;
+      const ex = hubX + Math.cos(a) * 13.5, ey = hubY + Math.sin(a) * 13.5;
+      line(hubX, hubY, ex, ey, '#7a5636', 0.95);
+      const px = Math.cos(a + Math.PI / 2), py = Math.sin(a + Math.PI / 2);
+      g.fillStyle = 'rgba(255,243,220,.92)'; g.beginPath();
+      g.moveTo(X(hubX + Math.cos(a) * 4), Y(hubY + Math.sin(a) * 4));
+      g.lineTo(X(ex), Y(ey));
+      g.lineTo(X(ex + px * 3.4), Y(ey + py * 3.4));
+      g.lineTo(X(hubX + Math.cos(a) * 4 + px * 3.4), Y(hubY + Math.sin(a) * 4 + py * 3.4));
+      g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(122,86,54,.7)'; g.lineWidth = 0.4 * S; g.stroke();
+    }
+    circ(hubX, hubY, 1.7, '#8a5a3b'); circ(hubX, hubY, 0.8, '#f2b13d');
+  } else if (sc.kind === 'lighthouse') {
+    box(31.5, 20, 13, 14, P.wall, 0.5);
+    box(31.5, 24.6, 13, 3.4, roofCol); box(31.5, 30.6, 13, 3.4, roofCol);
+    tri(30.2, 20.4, 38, 15.8, 45.8, 20.4, roofCol);
+    box(35.4, 16.8, 5.2, 3.6, '#ffd95e', 0.4);
+    const beamA = 0.5 + Math.sin(t * 0.7) * 0.16;
+    g.fillStyle = 'rgba(255,230,150,.34)'; g.beginPath();
+    g.moveTo(X(38), Y(18.6));
+    g.lineTo(X(38 + Math.cos(beamA) * 34), Y(18.6 + Math.sin(beamA) * 12 - 4));
+    g.lineTo(X(38 + Math.cos(beamA) * 34), Y(18.6 + Math.sin(beamA) * 12 + 4));
+    g.closePath(); g.fill();
+    circ(38, 18.6, 1.35, '#fff3b0');
+    tri(25.6, 34.4, 38, 27, 50.4, 34.4, roofCol);
+  } else if (sc.kind === 'station') {
+    tri(24.8, 34.4, 38, 23.5, 51.2, 34.4, roofCol);
+    box(29, 30.4, 18, 3.4, '#33415e', 0.4);
+    g.fillStyle = '#ffd95e'; g.font = 'bold ' + 2.5 * S + 'px Georgia, serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('VERDIGRIS HALT', X(38), Y(32.1));
+    /* the little night train beside the platform */
+    box(50, 63.5, 21, 6.4, '#4a5a8c', 1.1);
+    box(50, 63.5, 21, 1.7, '#33415e', 0.7);
+    for (let i = 0; i < 5; i++) box(51.8 + i * 3.9, 66, 2.9, 2.5, '#ffd95e', 0.4);
+    circ(53.5, 70.8, 1.7, '#2b3350'); circ(60.5, 70.8, 1.7, '#2b3350'); circ(67.5, 70.8, 1.7, '#2b3350');
+    circ(53.5, 70.8, 0.7, '#c9a24a'); circ(60.5, 70.8, 0.7, '#c9a24a'); circ(67.5, 70.8, 0.7, '#c9a24a');
+    ell(52, 61.6 - (t % 1.6), 1.7, 1.2, 'rgba(255,255,255,.7)');
+    ell(50.4, 59.6 - (t % 1.6), 2.3, 1.6, 'rgba(255,255,255,.5)');
+    line(48, 72.6, 74, 72.6, '#5d4630', 0.7);
+    for (let x = 49; x < 74; x += 3) line(x, 72.1, x, 73.2, '#7a5636', 0.6);
+  } else if (sc.kind === 'market') {
+    tri(25.2, 34.4, 38, 22.5, 50.8, 34.4, roofCol);
+    for (let i = 0; i < 8; i++) {
+      const sx = 27.5 + i * 2.65;
+      tri(sx, 33.6, sx + 2.65, 33.6, sx + 1.32, 36.8, i % 2 ? '#fff3dc' : '#d94f3d');
+    }
+    box(29.5, 24.5, 17, 3.2, '#8a5a3b', 0.5);
+    g.fillStyle = '#fff3dc'; g.font = 'bold ' + 2.4 * S + 'px Georgia, serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('PLUM & RIBBON Co.', X(38), Y(26.1));
+    for (let i = 0; i < 6; i++) circ(30.5 + i * 3, 45.5, 1.25, ['#e2703a','#d94f3d','#f2b13d'][i % 3]);
+  } else if (sc.kind === 'harbour') {
+    tri(25.6, 34.4, 38, 23, 50.4, 34.4, roofCol);
+    line(46, 34, 46, 17, '#6b4630', 0.8);                              /* crane mast */
+    line(46, 17.5, 57, 22, '#6b4630', 0.7);
+    line(55.5, 21.4, 55.5, 27, 'rgba(60,45,35,.8)', 0.35);
+    box(53.4, 27, 4.2, 3.4, '#b98a58', 0.3);
+    /* paper boats on the pond edge */
+    const boat = (bx, by, s, col) => {
+      tri(bx - 3 * s, by, bx + 3 * s, by, bx + 1.6 * s, by + 1.7 * s, col);
+      tri(bx - 3 * s, by, bx - 1.6 * s, by + 1.7 * s, bx + 1.6 * s, by + 1.7 * s, col);
+      tri(bx, by - 3.6 * s, bx, by, bx + 2.2 * s, by, '#fff3dc');
+      tri(bx, by - 3.6 * s, bx - 2 * s, by, bx, by, '#e8dcc0');
+    };
+    boat(66, 93.6, 1, '#d94f3d'); boat(79, 95.2, 0.78, '#3d8fa8'); boat(88, 93.4, 0.6, '#f2b13d');
+  } else { /* library */
+    tri(25.2, 34.4, 38, 21.5, 50.8, 34.4, roofCol);
+    box(35.2, 15.5, 5.6, 8.5, P.wall, 0.4);                            /* bell turret */
+    tri(34.4, 15.8, 38, 11.8, 41.6, 15.8, roofCol);
+    circ(38, 19.6, 1.7, '#c9a24a'); circ(38, 19.6, 1.1, '#8a6a2b');
+    for (let i = 0; i < 4; i++) box(30 + i * 4.4, 45.5, 3, 5.5, ['#8a4a3a','#3d6b8a','#4e7a3a','#8a5aa8'][i], 0.3);
+    g.fillStyle = '#5d4030'; g.font = 'bold ' + 2.3 * S + 'px Georgia, serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('LIBRARY', X(38), Y(31.4));
+  }
+
+  /* clock / round window on the tower (clock misprint) */
+  circ(38, 38, 4.5, '#8a6a2b'); circ(38, 38, 3.9, has('clock') ? '#f7d9c9' : '#fff6dc');
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * TAU;
+    circ(38 + Math.cos(a) * 3.25, 38 + Math.sin(a) * 3.25, 0.3, '#8a6a2b');
+  }
+  const hourA = (has('clock') ? 9.25 : 4.6) / 12 * TAU - Math.PI / 2;
+  const minA = (has('clock') ? 40 : 12) / 60 * TAU - Math.PI / 2;
+  line(38, 38, 38 + Math.cos(hourA) * 2.1, 38 + Math.sin(hourA) * 2.1, '#33415e', 0.62);
+  line(38, 38, 38 + Math.cos(minA) * 3.1, 38 + Math.sin(minA) * 3.1, '#33415e', 0.45);
+  circ(38, 38, 0.55, '#b5533c');
+
+  /* arched windows either side of the clock */
+  const win = (wx, wy) => {
+    box(wx - 1.9, wy, 3.8, 6.4, '#ffd95e', 1.7);
+    line(wx, wy + 0.4, wx, wy + 6.2, P.wallD, 0.45);
+    line(wx - 1.8, wy + 3.2, wx + 1.8, wy + 3.2, P.wallD, 0.45);
+    box(wx - 2.3, wy + 6.3, 4.6, 0.8, P.wallD, 0.3);
+    circ(wx - 1.2, wy + 5.6, 0.62, '#e85d75'); circ(wx + 1.2, wy + 5.6, 0.62, '#f2b13d');
+  };
+  win(31.6, 44); win(44.4, 44);
+
+  /* door with wreath (door misprint) */
+  box(34.6, 55.5, 6.8, 15.5, doorCol, 3.1);
+  box(35.5, 56.4, 5, 13.8, 'rgba(255,255,255,.14)', 2.4);
+  line(38, 56.2, 38, 70.8, 'rgba(40,25,18,.45)', 0.5);
+  circ(39.9, 63.4, 0.62, '#f2b13d');
+  arc(38, 59.6, 1.85, 0, TAU, P.leafD, 0.95);
+  circ(36.5, 58.4, 0.55, '#e85d75'); circ(39.5, 58.4, 0.55, '#f2b13d'); circ(38, 61.3, 0.55, '#e85d75');
+  box(33.8, 70.6, 8.4, 1.1, '#b8a67e', 0.3);
+  box(32.9, 71.7, 10.2, 1.1, '#a8946e', 0.3);
+}
+/* =====================================================================
+   Sound: small WebAudio chimes, no audio files.
+   ===================================================================== */
+let audioCtx = null;
+function tone(freq, dur, type, vol, when) {
+  if (!save.sound) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = audioCtx.currentTime + (when || 0);
+    const o = audioCtx.createOscillator(), gn = audioCtx.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    gn.gain.setValueAtTime(vol || 0.12, t0);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(gn); gn.connect(audioCtx.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  } catch (e) { /* audio unavailable: stay silent */ }
+}
+const sfx = {
+  click: () => tone(620, 0.08, 'triangle', 0.07),
+  found: comboN => { tone(660 + comboN * 40, 0.16, 'sine', 0.13); tone(990 + comboN * 40, 0.24, 'sine', 0.11, 0.09); },
+  wrong: () => tone(165, 0.22, 'sawtooth', 0.06),
+  hint:  () => { tone(880, 0.14, 'sine', 0.09); tone(1174, 0.2, 'sine', 0.08, 0.1); },
+  win:   () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.34, 'triangle', 0.13, i * 0.13)),
+  lose:  () => [392, 330, 262].forEach((f, i) => tone(f, 0.3, 'triangle', 0.1, i * 0.16))
+};
+
+/* =====================================================================
+   Chrome: panels, pills, buttons, text.
+   ===================================================================== */
+function rr(x, y, w, h, r, fill, stroke) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.6; g.stroke(); }
+}
+function text(str, x, y, size, col, align, weight, font) {
+  g.fillStyle = col;
+  g.font = (weight || '') + ' ' + size + 'px ' + (font || 'Georgia, serif');
+  g.textAlign = align || 'center'; g.textBaseline = 'middle';
+  g.fillText(str, x, y);
+}
+function button(id, x, y, w, h, label, fn, opts) {
+  opts = opts || {};
+  const hov = hoverId === id;
+  rr(x, y, w, h, h / 2, opts.primary ? (hov ? '#e9a13b' : '#d98a3a') : (hov ? 'rgba(255,243,220,.24)' : 'rgba(255,243,220,.12)'),
+     opts.primary ? '#f7dc9c' : 'rgba(247,220,156,.55)');
+  text(label, x + w / 2, y + h / 2 + 1, opts.size || 19, opts.primary ? '#2b1d10' : '#fff3dc', 'center', 'bold');
+  buttons.push({ id, x, y, w, h, fn });
+}
+function pill(x, y, w, label, value, col) {
+  rr(x, y, w, 44, 12, 'rgba(16,22,35,.72)', 'rgba(247,220,156,.4)');
+  text(label, x + w / 2, y + 13, 12.5, '#c9b98a', 'center', 'bold');
+  text(value, x + w / 2, y + 31, 21, col || '#fff3dc', 'center', 'bold');
+}
+function backdrop(t) {
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#1c2742'); bg.addColorStop(0.6, '#24334f'); bg.addColorStop(1, '#16203a');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  const R = rng(4242);
+  for (let i = 0; i < 110; i++) {
+    g.globalAlpha = 0.25 + 0.55 * Math.abs(Math.sin(t * 1.2 + i * 2.1));
+    g.fillStyle = '#fff6d8';
+    g.beginPath(); g.arc(R() * W, R() * 430, 0.8 + R() * 1.5, 0, TAU); g.fill();
+  }
+  g.globalAlpha = 1;
+  /* brass gear ornaments in the corners */
+  const gear = (cx, cy, r, rot) => {
+    g.save(); g.translate(cx, cy); g.rotate(rot);
+    g.fillStyle = 'rgba(201,162,74,.20)';
+    for (let i = 0; i < 10; i++) { g.rotate(TAU / 10); g.fillRect(-r * 0.14, -r * 1.18, r * 0.28, r * 0.42); }
+    g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
+    g.globalCompositeOperation = 'destination-out';
+    g.beginPath(); g.arc(0, 0, r * 0.42, 0, TAU); g.fill();
+    g.restore(); g.globalCompositeOperation = 'source-over';
+  };
+  gear(58, 58, 44, t * 0.05); gear(1230, 668, 56, -t * 0.04); gear(1246, 44, 30, t * 0.07);
+}
+
+/* =====================================================================
+   Screens
+   ===================================================================== */
+function drawTitle(t, now) {
+  backdrop(t);
+  /* a living postcard of the first garden behind the title card */
+  drawScene({ x: 150, y: 96, w: 980, h: 470 }, SCENES[0], false, t, 1000);
+  g.fillStyle = 'rgba(16,22,35,.44)'; g.fillRect(150, 96, 980, 470);
+  rr(290, 128, 700, 408, 22, 'rgba(18,25,42,.88)', 'rgba(247,220,156,.75)');
+  text('THE VERDIGRIS', 640, 196, 58, '#f7dc9c', 'center', 'bold');
+  text('OBSERVATORY', 640, 252, 58, '#f7dc9c', 'center', 'bold');
+  text('—  S P O T   T H E   T W I N  —', 640, 298, 21, '#a5d3ec', 'center', 'bold');
+  text('The brass twin-engine misprints small details in every garden portrait.', 640, 336, 19, '#e8dcc0');
+  text('Compare ORIGINAL and TWIN, ring all 9 misprints in each of 8 gardens.', 640, 362, 19, '#e8dcc0');
+  /* difficulty selector */
+  const modes = Object.keys(DIFFS);
+  modes.forEach((m, i) => {
+    const x = 398 + i * 168, sel = save.mode === m;
+    rr(x, 392, 156, 58, 14, sel ? '#d98a3a' : 'rgba(255,243,220,.10)', sel ? '#f7dc9c' : 'rgba(247,220,156,.45)');
+    text(DIFFS[m].label, x + 78, 412, 20, sel ? '#2b1d10' : '#fff3dc', 'center', 'bold');
+    text(DIFFS[m].note.split(',')[0], x + 78, 436, 13.5, sel ? '#4a2f14' : '#c9b98a');
+    buttons.push({ id: 'mode-' + m, x, y: 392, w: 156, h: 58, fn: () => { save.mode = m; persist(); sfx.click(); } });
+  });
+  button('play', 452, 468, 180, 52, '▶  Play', () => startScene(Math.min(save.unlocked - 1, 7)), { primary: true, size: 22 });
+  button('map', 648, 468, 180, 52, 'Garden Map', () => { screen = 'map'; sfx.click(); }, { size: 22 });
+  const totalStars = Object.values(save.stars).reduce((a, b) => a + b, 0);
+  text('Progress: ' + save.unlocked + ' of 8 gardens open  •  ★ ' + totalStars + ' / 24  •  ' +
+       'H hint · P pause · R restart · arrows + Enter to ring', 640, 610, 17.5, '#c9b98a');
+  text('A clockwork botanical observatory, est. 1893. No two portraits alike — that is the problem.', 640, 642, 16, '#8fa3c4');
+  topRightButtons(now);
+}
+
+function drawMap(t, now) {
+  backdrop(t);
+  text('THE GARDEN MAP', 640, 62, 40, '#f7dc9c', 'center', 'bold');
+  text('Eight portraits hang in the observatory. Finish one to unlock the next.', 640, 98, 18, '#c9b98a');
+  /* winding brass path */
+  const nodes = SCENES.map((s, i) => ({
+    x: 150 + i * 140,
+    y: 332 + Math.sin(i * 1.25) * 100
+  }));
+  g.strokeStyle = 'rgba(201,162,74,.75)'; g.lineWidth = 5; g.setLineDash([2, 13]); g.lineCap = 'round';
+  g.beginPath();
+  nodes.forEach((n, i) => { if (i === 0) g.moveTo(n.x, n.y); else g.lineTo(n.x, n.y); });
+  g.stroke(); g.setLineDash([]);
+  nodes.forEach((n, i) => {
+    const open = i < save.unlocked;
+    const hov = hoverId === 'node-' + i;
+    /* miniature portrait thumbnail */
+    g.save();
+    g.beginPath(); g.roundRect(n.x - 62, n.y - 88, 124, 96, 12); g.clip();
+    if (open) drawScene({ x: n.x - 62, y: n.y - 88, w: 124, h: 96 }, SCENES[i], false, t, 1000 + i * 137);
+    else { g.fillStyle = '#2b3350'; g.fillRect(n.x - 62, n.y - 88, 124, 96); }
+    g.restore();
+    rr(n.x - 62, n.y - 88, 124, 96, 12, null, hov && open ? '#ffd95e' : 'rgba(247,220,156,.6)');
+    if (!open) text('🔒', n.x, n.y - 40, 34, '#fff3dc');
+    /* node medallion */
+    g.fillStyle = open ? '#d98a3a' : '#3d4a63';
+    g.beginPath(); g.arc(n.x, n.y + 34, 25, 0, TAU); g.fill();
+    g.strokeStyle = '#f7dc9c'; g.lineWidth = 2.4; g.stroke();
+    text(String(i + 1), n.x, n.y + 35, 24, open ? '#2b1d10' : '#c9b98a', 'center', 'bold');
+    text(SCENES[i].name, n.x, n.y + 80, 16.5, open ? '#fff3dc' : '#8fa3c4', 'center', 'bold');
+    const st = save.stars[i] || 0;
+    text(open ? ('★'.repeat(st) + '☆'.repeat(3 - st)) : 'locked',
+         n.x, n.y + 104, 17, st ? '#ffd95e' : '#8fa3c4');
+    if (save.best[i]) text('best ' + save.best[i].score + ' · ' + fmtTime(save.best[i].time),
+                           n.x, n.y + 126, 14.5, '#a5d3ec');
+    if (open) buttons.push({ id: 'node-' + i, x: n.x - 66, y: n.y - 92, w: 132, h: 196,
+                             fn: () => startScene(i) });
+  });
+  button('back', 52, 640, 150, 46, '← Title', () => { screen = 'title'; sfx.click(); });
+  const modes = Object.keys(DIFFS);
+  modes.forEach((m, i) => {
+    const x = 830 + i * 128, sel = save.mode === m;
+    rr(x, 640, 118, 46, 23, sel ? '#d98a3a' : 'rgba(255,243,220,.10)', sel ? '#f7dc9c' : 'rgba(247,220,156,.45)');
+    text(DIFFS[m].label, x + 59, 664, 18, sel ? '#2b1d10' : '#fff3dc', 'center', 'bold');
+    buttons.push({ id: 'mode-' + m, x, y: 640, w: 118, h: 46, fn: () => { save.mode = m; persist(); sfx.click(); } });
+  });
+  text('Difficulty:', 762, 664, 17, '#c9b98a');
+  topRightButtons(now);
+}
+
+function topRightButtons(now) {
+  button('sound', 1186, 18, 76, 38, save.sound ? '♪ On' : '♪ Off',
+         () => { save.sound = !save.sound; persist(); if (save.sound) sfx.click(); }, { size: 16 });
+}
+
+function drawPlay(t, now) {
+  backdrop(t);
+  const sc = scene();
+  /* header */
+  text('THE VERDIGRIS OBSERVATORY', 30, 30, 15, '#8fa3c4', 'left', 'bold');
+  text((sceneIdx + 1) + '. ' + sc.name, 30, 60, 27, '#f7dc9c', 'left', 'bold');
+  text(sc.sub, 30, 86, 15.5, '#c9b98a', 'left');
+  const mode = DIFFS[save.mode];
+  pill(560, 18, 118, 'SCORE', String(score), '#ffd95e');
+  pill(688, 18, 118, mode.time ? 'TIME LEFT' : 'TIME', fmtTime(mode.time ? timeLeft : elapsed),
+       mode.time && timeLeft < 30 ? '#ff8a7a' : '#fff3dc');
+  pill(816, 18, 118, 'STREAK', combo > 1 ? '×' + combo + ' 🔥' : '—', '#a5d3ec');
+  pill(944, 18, 118, 'MISTAKES', String(mistakes), mistakes ? '#ff8a7a' : '#fff3dc');
+  button('hint', 1072, 18, 92, 44, '💡 ' + hintsLeft, useHint, { size: 19 });
+  button('pause', 1172, 18, 40, 44, paused ? '▶' : '❚❚', togglePause, { size: 17 });
+  button('sound2', 1222, 18, 40, 44, save.sound ? '♪' : '✕',
+         () => { save.sound = !save.sound; persist(); }, { size: 19 });
+
+  /* panel labels */
+  const label = (cx, str, col) => {
+    rr(cx - 92, 76, 184, 30, 15, 'rgba(16,22,35,.8)', 'rgba(247,220,156,.55)');
+    text(str, cx, 92, 17, col, 'center', 'bold');
+  };
+  label(PANEL_L.x + PANEL_L.w / 2, '◈  ORIGINAL  ◈', '#a5d3ec');
+  label(PANEL_R.x + PANEL_R.w / 2, '◈  TWIN  ◈', '#f2a7c3');
+
+  drawScene(PANEL_L, sc, false, t, 1000 + sceneIdx * 137);
+  drawScene(PANEL_R, sc, true, t, 1000 + sceneIdx * 137);
+
+  /* found markers on BOTH pictures */
+  diffList().forEach((d, i) => {
+    if (!found.has(d.kind)) return;
+    [PANEL_L, PANEL_R].forEach(p => marker(p, d, i + 1, now));
+  });
+  /* hint pulse */
+  if (hintPulse && now < hintPulse.until) {
+    const d = diffList().find(v => v.kind === hintPulse.kind);
+    if (d) [PANEL_L, PANEL_R].forEach(p => {
+      const cx = p.x + d.x / 100 * p.w, cy = p.y + d.y / 100 * p.h;
+      for (let i = 0; i < 3; i++) {
+        const ph = ((now / 620) + i / 3) % 1;
+        g.strokeStyle = 'rgba(255,217,94,' + (0.9 * (1 - ph)) + ')';
+        g.lineWidth = 3.4;
+        g.beginPath(); g.arc(cx, cy, 16 + ph * 52, 0, TAU); g.stroke();
+      }
+      text('?', cx, cy - 58, 30, '#ffd95e', 'center', 'bold');
+    });
+  }
+  /* wrong-click marks */
+  wrongMarks = wrongMarks.filter(m => now < m.until);
+  wrongMarks.forEach(m => {
+    const p = m.panel === 0 ? PANEL_L : PANEL_R;
+    const cx = p.x + m.x / 100 * p.w, cy = p.y + m.y / 100 * p.h;
+    const a = clamp((m.until - now) / 700, 0, 1);
+    g.strokeStyle = 'rgba(232,80,80,' + a + ')'; g.lineWidth = 4.4; g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(cx - 13, cy - 13); g.lineTo(cx + 13, cy + 13);
+    g.moveTo(cx + 13, cy - 13); g.lineTo(cx - 13, cy + 13);
+    g.stroke();
+  });
+  /* sparkles where a misprint was just ringed */
+  sparkles = sparkles.filter(s => now - s.born < 900);
+  sparkles.forEach(s => {
+    const p = s.panel === 0 ? PANEL_L : PANEL_R;
+    const cx = p.x + s.x / 100 * p.w, cy = p.y + s.y / 100 * p.h;
+    const age = (now - s.born) / 900;
+    for (let i = 0; i < 9; i++) {
+      const a = i / 9 * TAU + age * 1.6, d = 12 + age * 46;
+      g.globalAlpha = 1 - age;
+      g.fillStyle = i % 2 ? '#ffd95e' : '#fff3dc';
+      g.beginPath(); g.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 3.4 * (1 - age) + 1, 0, TAU); g.fill();
+    }
+    g.globalAlpha = 1;
+  });
+  /* keyboard crosshair */
+  if (cross.on && !paused && !won) {
+    const p = cross.panel === 0 ? PANEL_L : PANEL_R;
+    const cx = p.x + cross.x / 100 * p.w, cy = p.y + cross.y / 100 * p.h;
+    g.strokeStyle = '#ffd95e'; g.lineWidth = 2.6;
+    g.beginPath(); g.arc(cx, cy, 21, 0, TAU); g.stroke();
+    g.beginPath();
+    g.moveTo(cx - 30, cy); g.lineTo(cx - 12, cy); g.moveTo(cx + 12, cy); g.lineTo(cx + 30, cy);
+    g.moveTo(cx, cy - 30); g.lineTo(cx, cy - 12); g.moveTo(cx, cy + 12); g.lineTo(cx, cy + 30);
+    g.stroke();
+  }
+
+  /* footer: the counter the whole game is about */
+  rr(30, 632, 1220, 72, 16, 'rgba(16,22,35,.82)', 'rgba(247,220,156,.5)');
+  const total = sc.diffs.length;
+  text(found.size + ' of ' + total + ' found  •  ' + remaining() + ' remaining',
+       56, 668, 27, '#fff3dc', 'left', 'bold');
+  /* progress pips */
+  for (let i = 0; i < total; i++) {
+    const px = 470 + i * 34;
+    g.fillStyle = i < found.size ? '#69c46b' : 'rgba(255,243,220,.18)';
+    g.beginPath(); g.arc(px, 668, 11, 0, TAU); g.fill();
+    g.strokeStyle = 'rgba(247,220,156,.6)'; g.lineWidth = 1.6; g.stroke();
+    if (i < found.size) text('✓', px, 669, 15, '#10240f', 'center', 'bold');
+  }
+  if (toast && now < toastUntil) text(toast, 640, 694, 16.5, '#ffd95e');
+  button('restart', 812, 646, 118, 44, '↺ Restart', () => startScene(sceneIdx), { size: 17 });
+  button('tomap', 942, 646, 118, 44, 'Garden Map', () => { screen = 'map'; sfx.click(); }, { size: 17 });
+  button('hint2', 1072, 646, 150, 44, '💡 Hint (H) · ' + hintsLeft, useHint, { size: 17 });
+
+  if (paused && !won && !lost) overlayCard('Paused', 'The twin-engine holds its breath.',
+    [['▶ Resume', togglePause], ['↺ Restart', () => startScene(sceneIdx)],
+     ['Garden Map', () => { screen = 'map'; paused = false; }]]);
+  if (lost) overlayCard('The clock ran out', 'The ledger keeps ' + found.size + ' of ' + total +
+    ' misprints. The garden will wait.',
+    [['↺ Try again', () => startScene(sceneIdx)], ['Garden Map', () => { screen = 'map'; lost = false; }]]);
+  if (won) drawWin(now);
+}
+
+function marker(panel, d, num, now) {
+  const cx = panel.x + d.x / 100 * panel.w, cy = panel.y + d.y / 100 * panel.h;
+  const r = Math.max(26, d.r / 100 * panel.w * 0.82);
+  g.strokeStyle = 'rgba(20,40,20,.55)'; g.lineWidth = 6.4;
+  g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.stroke();
+  g.strokeStyle = '#69c46b'; g.lineWidth = 4.2;
+  g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.stroke();
+  g.fillStyle = '#2f7a34';
+  g.beginPath(); g.arc(cx + r * 0.78, cy - r * 0.78, 13.5, 0, TAU); g.fill();
+  g.strokeStyle = '#d9f2c9'; g.lineWidth = 2.2; g.stroke();
+  text('✓', cx + r * 0.78, cy - r * 0.78 + 1, 17, '#ffffff', 'center', 'bold');
+  text(String(num), cx - r * 0.78, cy + r * 0.86, 14, 'rgba(255,243,220,.95)', 'center', 'bold');
+}
+
+function overlayCard(title, sub, actions) {
+  g.fillStyle = 'rgba(10,14,26,.62)'; g.fillRect(0, 0, W, H);
+  rr(390, 196, 500, 300, 22, 'rgba(18,25,42,.95)', 'rgba(247,220,156,.8)');
+  text(title, 640, 262, 40, '#f7dc9c', 'center', 'bold');
+  text(sub, 640, 306, 18, '#e8dcc0');
+  actions.forEach((a, i) => {
+    button('ov-' + i, 500, 340 + i * 58, 280, 48, a[0], a[1],
+           { primary: i === 0, size: 19 });
+  });
+}
+
+function starsFor() {
+  if (mistakes === 0 && hintsUsed === 0) return 3;
+  if (mistakes <= 3) return 2;
+  return 1;
+}
+let hintsUsed = 0;
+function drawWin(now) {
+  g.fillStyle = 'rgba(10,14,26,.55)'; g.fillRect(0, 0, W, H);
+  rr(360, 150, 560, 420, 24, 'rgba(18,25,42,.96)', 'rgba(247,220,156,.85)');
+  text('Portrait Corrected!', 640, 212, 40, '#f7dc9c', 'center', 'bold');
+  text(scene().name + ' — every misprint ringed.', 640, 250, 18, '#c9b98a');
+  const st = starsFor();
+  for (let i = 0; i < 3; i++) {
+    const pop = clamp((now - winAt - i * 260) / 320, 0, 1);
+    const size = 30 + pop * 34;
+    text(i < st ? '★' : '☆', 560 + i * 80, 316, size, i < st ? '#ffd95e' : '#5d6b85', 'center', 'bold');
+  }
+  text('Score  ' + score + '      Time  ' + fmtTime(elapsed) +
+       '      Mistakes  ' + mistakes + '      Hints  ' + hintsUsed, 640, 376, 19, '#fff3dc');
+  const best = save.best[sceneIdx];
+  if (best) text('Best here: ' + best.score + ' points in ' + fmtTime(best.time), 640, 406, 16.5, '#a5d3ec');
+  if (sceneIdx < 7) button('next', 470, 436, 340, 54, 'Next Garden  →', () => startScene(sceneIdx + 1),
+                           { primary: true, size: 21 });
+  else text('All eight gardens corrected. The observatory ledger is honest again. 🏆', 640, 458, 18, '#ffd95e');
+  button('replay', 470, 502, 160, 46, '↺ Replay', () => startScene(sceneIdx), { size: 18 });
+  button('winmap', 650, 502, 160, 46, 'Garden Map', () => { screen = 'map'; won = false; }, { size: 18 });
+}
+let winAt = 0;
+
+/* =====================================================================
+   Game flow
+   ===================================================================== */
+function startScene(i) {
+  sceneIdx = clamp(i, 0, SCENES.length - 1);
+  found = new Set(); score = 0; combo = 0; mistakes = 0; hintsUsed = 0;
+  hintsLeft = DIFFS[save.mode].hints;
+  timeLeft = DIFFS[save.mode].time; elapsed = 0;
+  paused = false; won = false; lost = false;
+  hintPulse = null; wrongMarks = []; sparkles = [];
+  cross = { panel: 0, x: 50, y: 50, on: false };
+  screen = 'play';
+  say('Ring the 9 misprints — click either picture.', performance.now());
+  sfx.click();
+}
+function togglePause() {
+  if (screen !== 'play' || won || lost) return;
+  paused = !paused; sfx.click();
+}
+function useHint() {
+  if (screen !== 'play' || paused || won || lost) return;
+  const now = performance.now();
+  if (hintsLeft <= 0) { say('No hints left — trust your eyes, keeper.', now); sfx.wrong(); return; }
+  const left = diffList().filter(d => !found.has(d.kind));
+  if (!left.length) return;
+  const d = left[Math.floor(Math.random() * left.length)];
+  hintsLeft--; hintsUsed++; combo = 0;
+  hintPulse = { kind: d.kind, until: now + 3400 };
+  say('The brass compass trembles near a misprint…', now);
+  sfx.hint();
+}
+function ringAt(panelIdx, sx, sy) {
+  if (screen !== 'play' || paused || won || lost) return;
+  const now = performance.now();
+  const panel = panelIdx === 0 ? PANEL_L : PANEL_R;
+  const hit = diffList().find(d => {
+    if (found.has(d.kind)) return false;
+    const dx = (sx - d.x) / 100 * panel.w, dy = (sy - d.y) / 100 * panel.h;
+    return Math.hypot(dx, dy) <= Math.max(30, d.r / 100 * panel.w);
+  });
+  if (hit) {
+    found.add(hit.kind);
+    combo++;
+    const gain = Math.round((100 + (combo - 1) * 25) * DIFFS[save.mode].mult);
+    score += gain;
+    sparkles.push({ panel: 0, x: hit.x, y: hit.y, born: now });
+    sparkles.push({ panel: 1, x: hit.x, y: hit.y, born: now });
+    if (hintPulse && hintPulse.kind === hit.kind) hintPulse = null;
+    say('Found: ' + hit.label + '  (+' + gain + ')' +
+        (remaining() ? '  —  ' + remaining() + ' to go' : ''), now);
+    sfx.found(combo);
+    if (remaining() === 0) finishWin(now);
+  } else {
+    mistakes++; combo = 0;
+    score = Math.max(0, score - 25);
+    if (DIFFS[save.mode].time) timeLeft = Math.max(0, timeLeft - 5);
+    wrongMarks.push({ panel: panelIdx, x: sx, y: sy, until: now + 800 });
+    say('No misprint there. −25 points' + (DIFFS[save.mode].time ? ', −5 seconds.' : '.'), now);
+    sfx.wrong();
+  }
+}
+function finishWin(now) {
+  won = true; winAt = now;
+  const timeBonus = DIFFS[save.mode].time ? Math.round(timeLeft) * 2 : 0;
+  score += timeBonus;
+  const st = starsFor();
+  save.stars[sceneIdx] = Math.max(save.stars[sceneIdx] || 0, st);
+  save.unlocked = Math.max(save.unlocked, Math.min(8, sceneIdx + 2));
+  const prev = save.best[sceneIdx];
+  if (!prev || score > prev.score) save.best[sceneIdx] = { score, time: Math.round(elapsed) };
+  persist();
+  sfx.win();
+}
+
+/* =====================================================================
+   Input: mouse + keyboard
+   ===================================================================== */
+function canvasPos(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) / r.width * W, y: (ev.clientY - r.top) / r.height * H };
+}
+cv.addEventListener('mousemove', ev => {
+  const p = canvasPos(ev);
+  const b = buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+  hoverId = b ? b.id : null;
+  cv.style.cursor = b ? 'pointer' : 'crosshair';
+});
+cv.addEventListener('click', ev => {
+  const p = canvasPos(ev);
+  const b = buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+  if (b) { b.fn(); return; }
+  if (screen !== 'play') return;
+  [PANEL_L, PANEL_R].forEach((panel, i) => {
+    if (p.x >= panel.x && p.x <= panel.x + panel.w && p.y >= panel.y && p.y <= panel.y + panel.h) {
+      ringAt(i, (p.x - panel.x) / panel.w * 100, (p.y - panel.y) / panel.h * 100);
+    }
+  });
+});
+window.addEventListener('keydown', ev => {
+  const k = ev.key.toLowerCase();
+  if (k === 'h') useHint();
+  else if (k === 'p' || k === 'escape') togglePause();
+  else if (k === 'r' && screen === 'play') startScene(sceneIdx);
+  else if (k === 'm') { screen = 'map'; paused = false; }
+  else if (k === 's') { save.sound = !save.sound; persist(); }
+  else if (k.startsWith('arrow') && screen === 'play') {
+    ev.preventDefault();
+    cross.on = true;
+    const step = ev.shiftKey ? 6 : 2.2;
+    if (k === 'arrowleft') cross.x -= step;
+    if (k === 'arrowright') cross.x += step;
+    if (k === 'arrowup') cross.y -= step;
+    if (k === 'arrowdown') cross.y += step;
+    if (cross.x < 0) { cross.panel = 0; cross.x = 0; }
+    if (cross.x > 100) { cross.panel = 1; cross.x = 100; }
+    cross.x = clamp(cross.x, 0, 100); cross.y = clamp(cross.y, 0, 100);
+  }
+  else if (k === 'tab' && screen === 'play') {
+    ev.preventDefault(); cross.on = true; cross.panel = 1 - cross.panel;
+  }
+  else if ((k === 'enter' || k === ' ') && screen === 'play' && cross.on) {
+    ev.preventDefault(); ringAt(cross.panel, cross.x, cross.y);
+  }
+  else if (k === 'enter' && screen === 'title') startScene(Math.min(save.unlocked - 1, 7));
+  else if (/^[1-8]$/.test(k) && screen === 'map' && Number(k) <= save.unlocked) {
+    startScene(Number(k) - 1);                 /* number keys jump to a garden */
+  }
+});
+
+/* =====================================================================
+   Screenshot staging: ?shot=cover|map|scene2|title renders a fixed,
+   deterministic moment (fixed found set, fixed clock, frozen art).
+   ===================================================================== */
+function stageShot() {
+  if (!SHOT) return;
+  save.sound = true;               /* staging only: nothing plays, persist() is off */
+  if (SHOT === 'title') { screen = 'title'; save.unlocked = 5; save.stars = { 0: 3, 1: 2, 2: 3, 3: 1 }; }
+  else if (SHOT === 'map') {
+    screen = 'map'; save.unlocked = 6;
+    save.stars = { 0: 3, 1: 3, 2: 2, 3: 3, 4: 1 };
+    save.best = { 0: { score: 1180, time: 96 }, 1: { score: 1045, time: 121 },
+                  2: { score: 990, time: 133 }, 3: { score: 1210, time: 88 } };
+  } else if (SHOT === 'cover' || SHOT === 'scene2') {
+    const idx = SHOT === 'cover' ? 0 : 3;
+    save.mode = 'classic';
+    startScene(idx);
+    const n = SHOT === 'cover' ? 5 : 4;
+    scene().diffs.slice(0, n).forEach(([kind]) => found.add(kind));
+    score = SHOT === 'cover' ? 640 : 475;
+    combo = 3; mistakes = 1; hintsLeft = 2; hintsUsed = 1;
+    timeLeft = 107; elapsed = 133;
+    say('Found: ' + scene().diffs[n - 1][1] + '  —  ' + remaining() + ' to go', performance.now());
+    toastUntil = performance.now() + 1e9;
+  }
+}
+
+/* =====================================================================
+   Main loop
+   ===================================================================== */
+let lastFrame = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  const t = SHOT ? 2.35 : now / 1000;           /* frozen art for screenshots */
+  if (screen === 'play' && !paused && !won && !lost && !SHOT) {
+    elapsed += dt;
+    if (DIFFS[save.mode].time) {
+      timeLeft -= dt;
+      if (timeLeft <= 0) { timeLeft = 0; lost = true; sfx.lose(); }
+    }
+  }
+  buttons = [];
+  if (screen === 'title') drawTitle(t, now);
+  else if (screen === 'map') drawMap(t, now);
+  else drawPlay(t, now);
+  requestAnimationFrame(frame);
+}
+stageShot();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
